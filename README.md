@@ -32,15 +32,20 @@ A comprehensive Python library for fetching stock market data from the National 
 
 **PKNSETools** provides tools for fetching and analyzing stock market data from NSE India. Key features include:
 
-- 📊 **Multi-Index Support** - Nifty 50, Nifty Next 50, Nifty 500, and more
-- 🔄 **Real-Time Intraday Data** - Live market data during trading hours
-- 📈 **Historical Data** - Up to 3 years of historical OHLCV data
-- 🌐 **Multiple Sources** - NSE official API, archives, and GitHub cache
-- 🚀 **High-Performance Integration** - Works with PKBrokers for real-time data
-- 📱 **NASDAQ Support** - Fetch NASDAQ index data
+- 📊 **NSE Index Constituents** - Nifty indices, all-equity lists, and F&O symbols
+- 📈 **Market Data Modules** - Company/intraday helpers and all-stock reports
+- 🌐 **NSE API Wrapper** - Direct quote, index, option-chain, and market-status operations
+- 🚀 **Optional Live-Data Integration** - Cached or live candles through PKDevTools, which can use PKBrokers when installed
+- 📱 **NASDAQ Index Support** - Separate index fetcher
 - ⭐ **Morningstar Integration** - Fair value and stock ratings
 
 This library is part of the [PKScreener](https://github.com/pkjmesra/PKScreener) ecosystem.
+
+### Role in the project ecosystem
+
+PKNSETools supplies market-specific data and helpers; it does not provide the interactive scanner or Telegram command bot. **PKScreener** calls PKNSETools for NSE-related modules, Morningstar-derived features, and selected NASDAQ index support. **PKBrokers** uses its NSE stock-data helpers when working with instruments. **PKDevTools** provides the shared environment, logging, date, and fetcher utilities used by this package.
+
+The `nseStockDataFetcher.fetchStockData()` method delegates to PKDevTools' `PKDataProvider` when available. That provider tries PKBrokers' in-memory candles first, then local and remote pickle caches. If it has no data for a requested symbol/interval, `fetchStockData()` returns `None`; it does not currently fall back to yfinance or call the direct NSE quote API for historical candles. Use `PKNSETools.Benny.NSE` for direct NSE API operations.
 
 ---
 
@@ -49,21 +54,21 @@ This library is part of the [PKScreener](https://github.com/pkjmesra/PKScreener)
 ### From PyPI
 
 ```bash
-pip install PKNSETools
+pip install pknsetools
 ```
 
 ### From Source
 
 ```bash
-git clone https://github.com/pkjmesra/PKNSETools.git
-cd PKNSETools
+git clone https://github.com/pkjmesra/pknsetools.git
+cd pknsetools
 pip install -r requirements.txt
 pip install -e .
 ```
 
 ### Requirements
 
-- Python 3.9+
+- Python 3.12 is the package build and release-workflow target
 - See `requirements.txt` for dependencies
 
 ---
@@ -73,7 +78,7 @@ pip install -e .
 ### Fetch Stock Data
 
 ```python
-from PKNSETools import nseStockDataFetcher
+from PKNSETools.PKNSEStockDataFetcher import nseStockDataFetcher
 
 # Initialize fetcher
 fetcher = nseStockDataFetcher()
@@ -85,13 +90,16 @@ df = fetcher.fetchStockData(
     interval="1d"      # 1m, 5m, 15m, 30m, 60m, 1d, 1wk, 1mo
 )
 
-print(df.head())
+if df is not None:
+    print(df.head())
+else:
+    print("No cached or live data was available for this symbol and interval.")
 ```
 
 ### Get Index Constituents
 
 ```python
-from PKNSETools import nseStockDataFetcher
+from PKNSETools.PKNSEStockDataFetcher import nseStockDataFetcher
 
 fetcher = nseStockDataFetcher()
 
@@ -172,7 +180,7 @@ status = nse.marketStatus()
 The main interface for fetching stock data with automatic source selection.
 
 ```python
-from PKNSETools import nseStockDataFetcher
+from PKNSETools.PKNSEStockDataFetcher import nseStockDataFetcher
 
 fetcher = nseStockDataFetcher()
 ```
@@ -210,9 +218,13 @@ df = fetcher.fetchStockData(
 
 #### Data Source Priority
 
-1. **PKBrokers Real-time** (if available and market is open)
-2. **NSE Official API** (primary source)
-3. **yfinance** (fallback)
+The fetcher delegates to `PKDevTools.classes.PKDataProvider` when that provider can be imported. Its lookup order is:
+
+1. **PKBrokers in-memory candles**, when that optional integration is installed and data is available
+2. **Local pickle cache**
+3. **Remote GitHub pickle cache**
+
+If all available sources miss, `fetchStockData()` returns `None`. The separately exposed `PKNSETools.Benny.NSE` client is the direct wrapper for NSE API calls such as quotes and option chains; it is not the fallback used by `fetchStockData()`.
 
 ---
 
@@ -385,7 +397,7 @@ timestamps, prices = nifty_intra.nifty_intraDay()
 
 ### 4. Historical Data
 
-Fetch up to 3 years of historical data.
+Fetch company and index historical data using the functions exposed by this module.
 
 ```python
 from PKNSETools import get_Company_History_Data, get_nifty_History_Data
@@ -478,9 +490,6 @@ mf_data = ms.get_mutual_fund("HDFC Equity Fund")
 
 ```python
 from PKNSETools import (
-    # Stock Data
-    nseStockDataFetcher,
-    
     # Historical Data
     get_Company_History_Data,
     get_nifty_History_Data,
@@ -496,6 +505,7 @@ from PKNSETools import (
     REPO_INDEX_MAP,
 )
 
+from PKNSETools.PKNSEStockDataFetcher import nseStockDataFetcher
 from PKNSETools.Benny.NSE import NSE
 
 from PKNSETools.Nasdaq.PKNasdaqIndex import PKNasdaqIndex
@@ -579,26 +589,23 @@ from PKNSETools.PKConstants import (
 ### Development Setup
 
 ```bash
-git clone https://github.com/pkjmesra/PKNSETools.git
-cd PKNSETools
-python -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-pip install -e .
+git clone https://github.com/pkjmesra/pknsetools.git
+cd pknsetools
+python3.12 -m venv .venv
+source .venv/bin/activate              # Windows PowerShell: .venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python -m pip install -e .
 ```
 
-### Running Tests
+The `PKNSETools/` package directory contains the library source. The root currently has no checked-in `test/` directory. Run a syntax and import smoke check after changes:
 
 ```bash
-pytest test/
+python -m compileall -q PKNSETools
+python -c "from PKNSETools.PKNSEStockDataFetcher import nseStockDataFetcher; print(nseStockDataFetcher.__name__)"
 ```
 
-### Code Style
-
-```bash
-ruff check PKNSETools/
-ruff format PKNSETools/
-```
+The only workflow in this repository is [`.github/workflows/w2-workflow-python-publish.yml`](.github/workflows/w2-workflow-python-publish.yml), which builds and publishes distributions when dispatched or called. It is not a pull-request unit-test or lint workflow; add focused regression tests when introducing behavior.
 
 ---
 
