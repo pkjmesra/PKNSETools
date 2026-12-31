@@ -3,7 +3,7 @@ bs4
 mthrottle
 numpy
 pandas
-PKDevTools>=0.13.20260505.342
+PKDevTools>=0.13.20261230.375
 pytz
 requests
 urllib3

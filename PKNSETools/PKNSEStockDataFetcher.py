@@ -26,6 +26,7 @@ import sys
 import os
 import csv
 import datetime
+import json
 import pytz
 import random
 import warnings
@@ -263,9 +264,13 @@ class nseStockDataFetcher(fetcher):
             if res is None or res.status_code != 200:
                 default_logger().debug(f"Response for tickerOption:{tickerOption}, file:{fileName}: {res}")
             else:
-                fileContents = res.text
-                with open(filePath, "w") as f:
-                    f.write(fileContents)
+                text = res.text or ""
+                if "<html" in text[:500].lower() or "," not in text[:500]:
+                    default_logger().debug(f"Ignoring non-CSV response for tickerOption:{tickerOption}, file:{fileName}")
+                else:
+                    fileContents = text
+                    with open(filePath, "w") as f:
+                        f.write(fileContents)
         except:
             pass
         return fileContents
@@ -275,6 +280,8 @@ class nseStockDataFetcher(fetcher):
         url = NSE_INDEX_MAP.get(tickerOption)
         fileName = url.split("/")[-1]
         fileContents, filePath, modifiedDateTime = self.savedFileContents(fileName)
+        if fileContents is not None and ("<html" in fileContents[:500].lower() or "," not in fileContents[:500]):
+            fileContents = None
         shouldFetch = fileContents is None or (fileContents is not None and PKDateUtilities.currentDateTime().date() > modifiedDateTime.date())
         OutputControls().printOutput(colorText.BOLD + f"[+] {(len(fileContents.splitlines())-1) if fileContents is not None else 0} stocks loaded from local cache. {'Getting Stock Codes From NSE...' if shouldFetch else ''}")
         if shouldFetch:
@@ -295,11 +302,20 @@ class nseStockDataFetcher(fetcher):
         try:
             cr = csv.reader(fileContents.strip().split("\n"))
             if tickerOption == 14:
-                for i in range(2):
-                    next(cr)  # skipping first two lines
+                header_seen = False
                 for row in cr:
-                    listStockCodes.append(row[0])
-                listStockCodes = sorted(list(filter(None,list(set(listStockCodes)))))
+                    if not row:
+                        continue
+                    first = row[0].strip()
+                    if not header_seen:
+                        if first.lower() == "symbol":
+                            header_seen = True
+                        continue
+                    if len(row) >= 3 and row[2].strip().upper() != "EQUITY":
+                        continue
+                    if first:
+                        listStockCodes.append(first.upper())
+                listStockCodes = sorted(set(listStockCodes))
             else:
                 next(cr)  # skipping first line
                 for row in cr:
@@ -432,7 +448,90 @@ class nseStockDataFetcher(fetcher):
             raw["CM"] = cm_holidays
         return cm_holidays, raw
 
+    def _capitalMarketStatusFromTicks(self, exchange="^NSEI"):
+        """Resolve NSE market status and last trade date from PKBrokers' ticks.json.
+
+        Returns (status, marketStatusLong, tradeDate) or None if unavailable / non-NSE.
+        """
+        index_targets = {
+            "^NSEI": ("256265", "NIFTY 50"),
+            "^NSEBANK": ("260105", "NIFTY BANK"),
+        }
+        target = index_targets.get(exchange)
+        if target is None:
+            return None
+
+        token_key, symbol_name = target
+        ticks_urls = [
+            "https://raw.githubusercontent.com/pkjmesra/PKBrokers/main/pkbrokers/kite/examples/results/Data/ticks.json",
+            "https://raw.githubusercontent.com/pkjmesra/PKScreener/actions-data-download/results/Data/ticks.json",
+        ]
+
+        entry = None
+        for url in ticks_urls:
+            try:
+                resp = self.fetchURL(url, timeout=10)
+                if resp is None or getattr(resp, "status_code", None) != 200 or not resp.text:
+                    continue
+                ticks_data = json.loads(resp.text)
+                if not isinstance(ticks_data, dict):
+                    continue
+                candidate = ticks_data.get(token_key)
+                if not isinstance(candidate, dict):
+                    for val in ticks_data.values():
+                        if isinstance(val, dict) and str(val.get("trading_symbol", "")).upper() == symbol_name:
+                            candidate = val
+                            break
+                if isinstance(candidate, dict):
+                    entry = candidate
+                    break
+            except Exception as e:
+                default_logger().debug(f"ticks.json fetch failed for {url}: {e}", exc_info=True)
+
+        if not entry:
+            return None
+
+        ohlcv = entry.get("ohlcv") or {}
+        raw_ts = entry.get("last_updated") or ohlcv.get("timestamp")
+        if not raw_ts:
+            return None
+
+        ist = pytz.timezone("Asia/Kolkata")
+        try:
+            tick_dt = datetime.datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+            if tick_dt.tzinfo is None:
+                tick_dt = ist.localize(tick_dt)
+            else:
+                tick_dt = tick_dt.astimezone(ist)
+        except Exception as e:
+            default_logger().debug(f"Failed to parse ticks.json timestamp '{raw_ts}': {e}", exc_info=True)
+            return None
+
+        tradeDate = tick_dt.strftime("%Y-%m-%d")
+        now_ist = PKDateUtilities.currentDateTime().astimezone(ist)
+        today_str = now_ist.strftime("%Y-%m-%d")
+        in_session = datetime.time(9, 15) <= now_ist.time() <= datetime.time(15, 30)
+        status = "Open" if (tradeDate == today_str and in_session) else "Closed"
+
+        marketStatusLong = f"{symbol_name} | {status} | {tradeDate}"
+        try:
+            last_price = round(float(ohlcv.get("close", 0) or 0), 2)
+            open_price = round(float(ohlcv.get("open", 0) or 0), 2)
+            if last_price > 0 and open_price > 0:
+                change_val = round(last_price - open_price, 2)
+                pct_val = round(100.0 * change_val / open_price, 2)
+                change_str = ((colorText.GREEN + colorText.UPARROW) if change_val >= 0 else (colorText.FAIL + colorText.DOWNARROW)) + str(change_val) + colorText.END
+                pct_str = (colorText.GREEN if pct_val >= 0 else colorText.FAIL) + str(pct_val) + colorText.END
+                marketStatusLong = f"{symbol_name} | {status} | {tradeDate} | {last_price} | {change_str} ({pct_str}%)"
+        except Exception:
+            pass
+
+        return status, marketStatusLong, tradeDate
+
     def capitalMarketStatus(self, exchange="^NSEI"):
+        ticks_result = self._capitalMarketStatusFromTicks(exchange=exchange)
+        if ticks_result is not None:
+            return ticks_result
         # if 'unittest' in sys.modules or any("pytest" in arg for arg in sys.argv):
         #     return 'Open','S&P BSE SENSEX | Closed | 2025-02-13 | 76138.97 | \x1b[31m▼-32.11\x1b[0m (\x1b[31m-0.04\x1b[0m%)',PKDateUtilities.currentDateTime().strftime("%Y-%m-%d")
         # nse  = NSE(Archiver.get_user_cookies_dir())
@@ -484,10 +583,12 @@ class nseStockDataFetcher(fetcher):
         isOpen = now >= todayOpen and todayClose >= now
         status = "Open" if isOpen else "Closed"
         marketStatusLong = ""
-        tradeDate = ""
+        tradeDate = lastTradeDate.strftime("%Y-%m-%d")
         try:
             lastPrice = round(basicInfo["last_price"],2)
             prevClose = round(basicInfo["regular_market_previous_close"],2)
+            if not prevClose:
+                return status, marketStatusLong, tradeDate
             if not pd.notna(prevClose):
                 prevClose = md["previousClose"] if "previousClose" in md.keys() else prevClose
                 if not pd.notna(prevClose):
@@ -495,13 +596,13 @@ class nseStockDataFetcher(fetcher):
                     if not pd.notna(prevClose):
                         prevClose = info["regularMarketPreviousClose"] if "regularMarketPreviousClose" in info.keys() else prevClose
             change = round(lastPrice - prevClose,2)
-            pctChange = round(100*change/prevClose,2)
+            pctChange = round(100*change/prevClose,2) if prevClose else 0.0
             tradeDate = lastTradeDate.strftime("%Y-%m-%d")
             
             if len(status) > 0:
                 change = ((colorText.GREEN +colorText.UPARROW)if change >=0 else colorText.FAIL+colorText.DOWNARROW) + str(change if pd.notna(change) else "?") + colorText.END
                 pctChange = (colorText.GREEN if pctChange >=0 else colorText.FAIL) + str(pctChange if pd.notna(pctChange) else "?") + colorText.END
-                marketStatusLong = f'{info["longName"]} | {status} | {tradeDate} | {lastPrice} | {change} ({pctChange}%)'
+                marketStatusLong = f'{info.get("longName", exchange)} | {status} | {tradeDate} | {lastPrice} | {change} ({pctChange}%)'
         except:
             pass
         return status, marketStatusLong,tradeDate
