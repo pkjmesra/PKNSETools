@@ -389,7 +389,7 @@ class nseStockDataFetcher(fetcher):
         headers = {"user-agent": random_user_agent()}
         res = self.fetchURL(url,headers=headers)
         if res is None or res.status_code != 200:
-            return [], []
+            return [], [], None
         try:
             cm = res.json()['CM'] # CM = Capital Markets
             lastYear = int(datetime.datetime.today().year) - 1
@@ -397,7 +397,7 @@ class nseStockDataFetcher(fetcher):
             return cm, cm_lastyear, res.json()
         except Exception as e:
             default_logger().debug(e, exc_info=True)
-            return [], []
+            return [], [], None
         
     def holidayList(self, exchange="NSE"):
         try:
